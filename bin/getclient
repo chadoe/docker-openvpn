@@ -71,7 +71,8 @@ persist-tun
 auth SHA256
 tls-cipher TLS-ECDHE-RSA-WITH-AES-128-GCM-SHA256:TLS-ECDHE-ECDSA-WITH-AES-128-GCM-SHA256:TLS-DHE-RSA-WITH-AES-256-GCM-SHA384:TLS-DHE-RSA-WITH-AES-256-CBC-SHA256
 tls-version-min 1.2
-verify-x509-name "CN=$(openssl x509 -in $EASYRSA_PKI/issued/${OVPN_CN}.crt -noout -subject | sed 's/subject=CN=//')"
+tls-groups X25519MLKEM768:X25519
+verify-x509-name "CN=$(openssl x509 -in $EASYRSA_PKI/issued/${OVPN_CN}.crt -noout -subject | sed -E 's/^subject=CN[[:space:]]*=[[:space:]]*//')"
 
 <key>
 $(cat $EASYRSA_PKI/private/${cn}.key)

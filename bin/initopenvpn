@@ -179,6 +179,9 @@ cipher AES-256-GCM
 auth SHA256
 tls-cipher TLS-ECDHE-RSA-WITH-AES-128-GCM-SHA256:TLS-ECDHE-ECDSA-WITH-AES-128-GCM-SHA256:TLS-DHE-RSA-WITH-AES-256-GCM-SHA384:TLS-DHE-RSA-WITH-AES-256-CBC-SHA256
 tls-version-min 1.2
+# Prefer hybrid post-quantum key agreement (ML-KEM-768 + X25519), with a
+# classical X25519 fallback for clients that do not support it.
+tls-groups X25519MLKEM768:X25519
 
 proto $OVPN_PROTO
 # Rely on Docker to do port mapping, internally always 1194

@@ -60,11 +60,12 @@ Setup a tiny(12MB), but full featured and secure OpenVPN server without effort u
 * To view the log output run `docker logs openvpn`, to view it realtime run `docker logs -f openvpn`
 
 ## Settings and features
-* OpenVPN 2.6.12
+* OpenVPN 2.7.10
 * Easy-RSA v3.1.5+
 * `tun` mode because it works on the widest range of devices. `tap` mode, for instance, does not work on Android, except if the device is rooted.
 * The UDP server uses`192.168.255.0/24` for clients.
-* TLS 1.2 minimum
+* TLS 1.2 minimum (TLS 1.3 is used when both peers support it)
+* Hybrid post-quantum key agreement (X25519MLKEM768) preferred, with X25519 fallback for clients without post-quantum support
 * TLS auth key for HMAC security
 * Diffie-Hellman parameters for perfect forward secrecy
 * Verification of the server certificate subject
@@ -74,7 +75,7 @@ Setup a tiny(12MB), but full featured and secure OpenVPN server without effort u
 * SHA256 signature hash
 * AES-256-GCM cipher
 * TLS cipher limited to TLS-ECDHE-RSA-WITH-AES-128-GCM-SHA256, TLS-ECDHE-ECDSA-WITH-AES-128-GCM-SHA256, TLS-DHE-RSA-WITH-AES-256-GCM-SHA384 or TLS-DHE-RSA-WITH-AES-256-CBC-SHA256
-* Compression enabled and set to adaptive
+* Compression disabled
 * Floating client ip's enabled
 * Tweaks for Windows clients
 * `net30` topology because it works on the widest range of OS's. `p2p`, for instance, does not work on Windows.
