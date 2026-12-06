@@ -23,7 +23,6 @@ easyrsa init-pki
 # needed for normal OpenVPN operation.
 easyrsa build-ca $nopass
 
-easyrsa gen-dh
 openvpn --genkey --secret $OPENVPN/pki/ta.key
 
 # For a server key with a password, manually init; this is autopilot

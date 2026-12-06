@@ -1,0 +1,195 @@
+#!/bin/sh
+#
+# Minimal Easy-RSA-compatible PKI backed by OpenSSL ML-DSA-65.
+#
+# Only the commands used by docker-openvpn are implemented, with the same CLI:
+#   init-pki, build-ca, renew-ca, gen-dh, build-server-full,
+#   build-client-full, revoke, gen-crl
+#
+# A pass phrase is requested for the CA and for generated keys unless the
+# "nopass" argument is given. For non-interactive use the pass phrases can be
+# supplied with EASYRSA_PASSOUT (new keys) and EASYRSA_PASSIN (existing keys),
+# using OpenSSL's -pass syntax, e.g. EASYRSA_PASSIN=pass:secret.
+# Lifetimes can be overridden with EASYRSA_CA_DAYS (default 3650),
+# EASYRSA_CERT_DAYS (default 825) and EASYRSA_CRL_DAYS (default 365).
+#
+
+set -e
+umask 077
+
+: "${EASYRSA_PKI:?EASYRSA_PKI is not set}"
+PKI=$EASYRSA_PKI
+ALGO=ML-DSA-65
+CA_DAYS=${EASYRSA_CA_DAYS:-3650}
+CERT_DAYS=${EASYRSA_CERT_DAYS:-825}
+CRL_DAYS=${EASYRSA_CRL_DAYS:-365}
+
+usage() {
+    cat <<EOF
+usage: easyrsa <command> [options]
+
+commands:
+  init-pki                 initialize the PKI directory
+  build-ca [nopass]        build the ML-DSA-65 CA certificate
+  renew-ca                 re-sign the CA certificate with the existing key
+  gen-dh                   generate Diffie-Hellman parameters
+  build-server-full CN     build and sign a server certificate
+  build-client-full CN     build and sign a client certificate
+  revoke CN                revoke a certificate
+  gen-crl                  generate the certificate revocation list
+EOF
+}
+
+# Generate a private key. When $2 is 1 the key is encrypted; OpenSSL prompts
+# on the terminal unless EASYRSA_PASSOUT is set.
+gen_key() {
+    if [ "$2" = 1 ]; then
+        if [ -n "${EASYRSA_PASSOUT:-}" ]; then
+            openssl genpkey -quiet -algorithm "$ALGO" -aes-256-cbc \
+                -pass "$EASYRSA_PASSOUT" -out "$1"
+        else
+            openssl genpkey -quiet -algorithm "$ALGO" -aes-256-cbc -out "$1"
+        fi
+    else
+        openssl genpkey -quiet -algorithm "$ALGO" -out "$1"
+    fi
+}
+
+# Run an OpenSSL command that needs an existing private key. OpenSSL prompts
+# on the terminal unless EASYRSA_PASSIN is set.
+use_key() {
+    if [ -n "${EASYRSA_PASSIN:-}" ]; then
+        openssl "$@" -passin "$EASYRSA_PASSIN"
+    else
+        openssl "$@"
+    fi
+}
+
+cmd=$1
+[ $# -gt 0 ] && shift
+
+case "$cmd" in
+    init-pki)
+        mkdir -p "$PKI/private" "$PKI/issued" "$PKI/reqs" "$PKI/newcerts"
+        : > "$PKI/index.txt"
+        echo 'unique_subject = no' > "$PKI/index.txt.attr"
+        echo 1000 > "$PKI/serial"
+        echo 1000 > "$PKI/crlnumber"
+        cat > "$PKI/openssl.cnf" <<EOF
+[ ca ]
+default_ca = CA_default
+
+[ CA_default ]
+dir = $PKI
+database = \$dir/index.txt
+new_certs_dir = \$dir/newcerts
+certificate = \$dir/ca.crt
+private_key = \$dir/ca.key
+serial = \$dir/serial
+crlnumber = \$dir/crlnumber
+default_md = sha256
+policy = policy_any
+email_in_dn = no
+rand_serial = yes
+copy_extensions = copy
+default_crl_days = $CRL_DAYS
+default_days = $CERT_DAYS
+
+[ policy_any ]
+commonName = supplied
+EOF
+        echo "Notice"
+        echo "------"
+        echo "'init-pki' complete; you may now create a CA or requests."
+        echo
+        echo "PKI algorithm: $ALGO"
+        ;;
+
+    build-ca)
+        if [ "${1:-}" = nopass ]; then
+            gen_key "$PKI/ca.key" 0
+        else
+            gen_key "$PKI/ca.key" 1
+        fi
+        use_key req -x509 -new -key "$PKI/ca.key" -out "$PKI/ca.crt" \
+            -days "$CA_DAYS" -sha256 -subj '/CN=Easy-RSA CA' \
+            -addext 'basicConstraints=critical,CA:TRUE' \
+            -addext 'keyUsage=critical,keyCertSign,cRLSign'
+        ;;
+
+    renew-ca)
+        if [ ! -f "$PKI/ca.key" ] || [ ! -f "$PKI/ca.crt" ]; then
+            echo "No CA found; run build-ca first" >&2
+            exit 1
+        fi
+        # Re-sign with the SAME key and subject so existing certificates and
+        # their CSRs/signatures stay valid. Only the validity period changes.
+        use_key req -x509 -new -key "$PKI/ca.key" -out "$PKI/ca.crt" \
+            -days "$CA_DAYS" -sha256 -subj '/CN=Easy-RSA CA' \
+            -addext 'basicConstraints=critical,CA:TRUE' \
+            -addext 'keyUsage=critical,keyCertSign,cRLSign'
+        use_key ca -config "$PKI/openssl.cnf" \
+            -gencrl -crldays "$CRL_DAYS" -out "$PKI/crl.pem"
+        ;;
+
+    gen-dh)
+        openssl dhparam -out "$PKI/dh.pem" 2048 2>/dev/null
+        ;;
+
+    build-server-full|build-client-full)
+        cn=$1
+        if [ -z "$cn" ]; then
+            echo "Common name required" >&2
+            usage
+            exit 1
+        fi
+        shift
+        if [ "${1:-}" = nopass ]; then
+            gen_key "$PKI/private/$cn.key" 0
+        else
+            gen_key "$PKI/private/$cn.key" 1
+        fi
+        if [ "$cmd" = 'build-server-full' ]; then
+            eku=serverAuth
+        else
+            eku=clientAuth
+        fi
+        use_key req -new -key "$PKI/private/$cn.key" \
+            -out "$PKI/reqs/$cn.req" -subj "/CN=$cn"
+        {
+            echo 'basicConstraints=critical,CA:FALSE'
+            echo 'keyUsage=critical,digitalSignature'
+            echo "extendedKeyUsage=$eku"
+            [ "$cmd" = 'build-server-full' ] && echo "subjectAltName=DNS:$cn"
+        } > "$PKI/$cn.ext"
+        use_key ca -batch -config "$PKI/openssl.cnf" \
+            -in "$PKI/reqs/$cn.req" -out "$PKI/issued/$cn.crt" \
+            -days "$CERT_DAYS" -extfile "$PKI/$cn.ext" -notext
+        ;;
+
+    revoke)
+        cn=$1
+        if [ -z "$cn" ]; then
+            echo "Common name required" >&2
+            usage
+            exit 1
+        fi
+        use_key ca -config "$PKI/openssl.cnf" \
+            -revoke "$PKI/issued/$cn.crt"
+        ;;
+
+    gen-crl)
+        use_key ca -config "$PKI/openssl.cnf" \
+            -gencrl -crldays "$CRL_DAYS" -out "$PKI/crl.pem"
+        ;;
+
+    --version|-v)
+        echo "easyrsa 3.0 compatible shim using $ALGO"
+        ;;
+
+    *)
+        echo "Unknown command: $cmd" >&2
+        usage
+        exit 2
+        ;;
+esac
