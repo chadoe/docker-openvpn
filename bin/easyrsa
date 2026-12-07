@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Minimal Easy-RSA-compatible PKI backed by OpenSSL ML-DSA-65.
+# Minimal Easy-RSA-compatible PKI backed by OpenSSL (RSA or ML-DSA-65).
 #
 # Only the commands used by docker-openvpn are implemented, with the same CLI:
 #   init-pki, build-ca, renew-ca, gen-dh, build-server-full,
@@ -12,6 +12,8 @@
 # using OpenSSL's -pass syntax, e.g. EASYRSA_PASSIN=pass:secret.
 # Lifetimes can be overridden with EASYRSA_CA_DAYS (default 3650),
 # EASYRSA_CERT_DAYS (default 825) and EASYRSA_CRL_DAYS (default 365).
+# EASYRSA_ALGO selects rsa (with EASYRSA_KEY_SIZE, default 2048) or
+# ML-DSA-65 (the default when called directly).
 #
 
 set -e
@@ -19,7 +21,14 @@ umask 077
 
 : "${EASYRSA_PKI:?EASYRSA_PKI is not set}"
 PKI=$EASYRSA_PKI
-ALGO=ML-DSA-65
+if [ -n "${EASYRSA_ALGO:-}" ]; then
+    ALGO=$EASYRSA_ALGO
+elif [ -r "$PKI/algo" ]; then
+    ALGO=$(cat "$PKI/algo")
+else
+    ALGO=ML-DSA-65
+fi
+KEY_SIZE=${EASYRSA_KEY_SIZE:-2048}
 CA_DAYS=${EASYRSA_CA_DAYS:-3650}
 CERT_DAYS=${EASYRSA_CERT_DAYS:-825}
 CRL_DAYS=${EASYRSA_CRL_DAYS:-365}
@@ -30,7 +39,7 @@ usage: easyrsa <command> [options]
 
 commands:
   init-pki                 initialize the PKI directory
-  build-ca [nopass]        build the ML-DSA-65 CA certificate
+  build-ca [nopass]        build the CA certificate (RSA or ML-DSA-65)
   renew-ca                 re-sign the CA certificate with the existing key
   gen-dh                   generate Diffie-Hellman parameters
   build-server-full CN     build and sign a server certificate
@@ -43,15 +52,30 @@ EOF
 # Generate a private key. When $2 is 1 the key is encrypted; OpenSSL prompts
 # on the terminal unless EASYRSA_PASSOUT is set.
 gen_key() {
-    if [ "$2" = 1 ]; then
+    out=$1
+    encrypt=$2
+    case "$ALGO" in
+        rsa)
+            set -- -algorithm RSA -pkeyopt rsa_keygen_bits:"$KEY_SIZE"
+            ;;
+        ML-DSA-65)
+            set -- -algorithm ML-DSA-65
+            ;;
+        *)
+            echo "Unsupported EASYRSA_ALGO: $ALGO" >&2
+            exit 2
+            ;;
+    esac
+    alg_args="$*"
+    if [ "$encrypt" = 1 ]; then
         if [ -n "${EASYRSA_PASSOUT:-}" ]; then
-            openssl genpkey -quiet -algorithm "$ALGO" -aes-256-cbc \
-                -pass "$EASYRSA_PASSOUT" -out "$1"
+            openssl genpkey -quiet $alg_args -aes-256-cbc \
+                -pass "$EASYRSA_PASSOUT" -out "$out"
         else
-            openssl genpkey -quiet -algorithm "$ALGO" -aes-256-cbc -out "$1"
+            openssl genpkey -quiet $alg_args -aes-256-cbc -out "$out"
         fi
     else
-        openssl genpkey -quiet -algorithm "$ALGO" -out "$1"
+        openssl genpkey -quiet $alg_args -out "$out"
     fi
 }
 
@@ -71,6 +95,7 @@ cmd=$1
 case "$cmd" in
     init-pki)
         mkdir -p "$PKI/private" "$PKI/issued" "$PKI/reqs" "$PKI/newcerts"
+        echo "$ALGO" > "$PKI/algo"
         : > "$PKI/index.txt"
         echo 'unique_subject = no' > "$PKI/index.txt.attr"
         echo 1000 > "$PKI/serial"
@@ -154,11 +179,20 @@ EOF
         else
             eku=clientAuth
         fi
+        if [ "$ALGO" = rsa ]; then
+            if [ "$cmd" = 'build-server-full' ]; then
+                ku='keyUsage=critical,digitalSignature,keyEncipherment,keyAgreement'
+            else
+                ku='keyUsage=critical,digitalSignature,keyEncipherment'
+            fi
+        else
+            ku='keyUsage=critical,digitalSignature'
+        fi
         use_key req -new -key "$PKI/private/$cn.key" \
             -out "$PKI/reqs/$cn.req" -subj "/CN=$cn"
         {
             echo 'basicConstraints=critical,CA:FALSE'
-            echo 'keyUsage=critical,digitalSignature'
+            echo "$ku"
             echo "extendedKeyUsage=$eku"
             [ "$cmd" = 'build-server-full' ] && echo "subjectAltName=DNS:$cn"
         } > "$PKI/$cn.ext"

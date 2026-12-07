@@ -12,6 +12,13 @@ set -e
 
 source "$OPENVPN/ovpn_env.sh"
 
+# OVPN_ALGO is set by initopenvpn: rsa (default) or pq (ML-DSA-65).
+case "${OVPN_ALGO:-rsa}" in
+    pq)  export EASYRSA_ALGO=ML-DSA-65 ;;
+    rsa) export EASYRSA_ALGO=rsa ;;
+    *) echo "Invalid PKI mode: $OVPN_ALGO (expected rsa or pq)" >&2; exit 1 ;;
+esac
+
 # Specify "nopass" as arg[2] to make the CA insecure (not recommended!)
 nopass=$1
 

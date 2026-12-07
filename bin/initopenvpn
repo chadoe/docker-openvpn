@@ -34,11 +34,13 @@ getroute() {
 usage() {
     echo "usage: $0 [-d]"
     echo "                  -u SERVER_PUBLIC_URL"
+    echo "                 [-a rsa|pq]"
     echo "                 [-s SERVER_SUBNET]"
     echo "                 [-r ROUTE ...]"
     echo "                 [-p PUSH ...]"
     echo
     echo "optional arguments:"
+    echo " -a    PKI mode: rsa (default) or pq (ML-DSA-65 and TLS 1.3)"
     echo " -d    Disable NAT routing and default route"
     echo " -c    Enable client-to-client option"
     echo " -D    Disable built in external dns (google dns)"
@@ -57,6 +59,7 @@ OVPN_SERVER=192.168.255.0/24
 OVPN_DEFROUTE=1
 OVPN_NAT=0
 OVPN_DNS=1
+OVPN_ALGO=rsa
 OVPN_ROUTES=()
 TMP_ROUTES=()
 OVPN_PUSH=()
@@ -71,8 +74,11 @@ if [ ! -f $OPENVPN/vars ]; then
 fi
 
 # Parse arguments
-while getopts ":r:s:du:cp:DNm:" opt; do
+while getopts ":a:r:s:du:cp:DNm:" opt; do
     case $opt in
+        a)
+            OVPN_ALGO=$OPTARG
+            ;;
         r)
             TMP_ROUTES+=("$OPTARG")
             ;;
@@ -140,10 +146,24 @@ fi
 OVPN_LISTEN_PROTO="${OVPN_PROTO}6"
 [ -z "$OVPN_PORT" ] && OVPN_PORT=1194
 [ ${#OVPN_ROUTES[@]} -eq 0 ] && OVPN_ROUTES=("192.168.254.0/24")
+case "$OVPN_ALGO" in
+    rsa)
+        OVPN_TLS_MIN=1.2
+        OVPN_SERVER_KU="80 08 88"
+        ;;
+    pq)
+        OVPN_TLS_MIN=1.3
+        OVPN_SERVER_KU=80
+        ;;
+    *)
+        echo "Invalid PKI mode: $OVPN_ALGO (expected rsa or pq)" >&2
+        exit 1
+        ;;
+esac
 
 export OVPN_SERVER OVPN_ROUTES OVPN_DEFROUTE
 export OVPN_SERVER_URL OVPN_ENV OVPN_PROTO OVPN_LISTEN_PROTO OVPN_CN OVPN_PORT
-export OVPN_CLIENT_TO_CLIENT OVPN_PUSH OVPN_NAT OVPN_DNS OVPN_MTU
+export OVPN_CLIENT_TO_CLIENT OVPN_PUSH OVPN_NAT OVPN_DNS OVPN_MTU OVPN_ALGO
 
 # Preserve config
 if [ -f "$OVPN_ENV" ]; then
@@ -176,12 +196,10 @@ persist-tun
 mute 20
 float
 remote-cert-eku "TLS Web Client Authentication"
-# ML-DSA-65 certificates only assert digitalSignature.
-remote-cert-ku 80
+remote-cert-ku $OVPN_SERVER_KU
 cipher AES-256-GCM
 auth SHA256
-# TLS 1.3 is required for ML-DSA certificate signatures.
-tls-version-min 1.3
+tls-version-min $OVPN_TLS_MIN
 # Prefer hybrid post-quantum key agreement (ML-KEM-768 + X25519), with a
 # classical X25519 fallback for clients that do not support it.
 tls-groups X25519MLKEM768:X25519

@@ -56,6 +56,16 @@ if [ ! -f "$EASYRSA_PKI/private/${cn}.key" ]; then
     exit 1
 fi
 
+if [ "${OVPN_ALGO:-rsa}" = pq ]; then
+    OVPN_CLIENT_KU=80
+    OVPN_TLS_MIN=1.3
+    OVPN_CLIENT_GROUPS="tls-groups X25519MLKEM768:X25519"
+else
+    OVPN_CLIENT_KU="a0 88"
+    OVPN_TLS_MIN=1.2
+    OVPN_CLIENT_GROUPS=
+fi
+
 cat <<EOF
 client
 tls-client
@@ -66,11 +76,11 @@ mute 20
 float
 resolv-retry infinite
 remote-cert-eku "TLS Web Server Authentication"
-remote-cert-ku 80
+remote-cert-ku $OVPN_CLIENT_KU
 persist-tun
 auth SHA256
-tls-version-min 1.3
-tls-groups X25519MLKEM768:X25519
+tls-version-min $OVPN_TLS_MIN
+$OVPN_CLIENT_GROUPS
 verify-x509-name "CN=$(openssl x509 -in $EASYRSA_PKI/issued/${OVPN_CN}.crt -noout -subject | sed -E 's/^subject=CN[[:space:]]*=[[:space:]]*//')"
 
 <key>
