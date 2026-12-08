@@ -72,6 +72,8 @@ gen_key() {
             openssl genpkey -quiet $alg_args -aes-256-cbc \
                 -pass "$EASYRSA_PASSOUT" -out "$out"
         else
+            [ -n "${PROMPT_LABEL:-}" ] && \
+                echo "--> Enter a pass phrase for the $PROMPT_LABEL:" >&2
             openssl genpkey -quiet $alg_args -aes-256-cbc -out "$out"
         fi
     else
@@ -85,6 +87,8 @@ use_key() {
     if [ -n "${EASYRSA_PASSIN:-}" ]; then
         openssl "$@" -passin "$EASYRSA_PASSIN"
     else
+        [ -n "${PROMPT_LABEL:-}" ] && \
+            echo "--> Enter pass phrase for the $PROMPT_LABEL:" >&2
         openssl "$@"
     fi
 }
@@ -131,11 +135,13 @@ EOF
         ;;
 
     build-ca)
+        PROMPT_LABEL="new CA key"
         if [ "${1:-}" = nopass ]; then
             gen_key "$PKI/ca.key" 0
         else
             gen_key "$PKI/ca.key" 1
         fi
+        PROMPT_LABEL="CA key"
         use_key req -x509 -new -key "$PKI/ca.key" -out "$PKI/ca.crt" \
             -days "$CA_DAYS" -sha256 -subj '/CN=Easy-RSA CA' \
             -addext 'basicConstraints=critical,CA:TRUE' \
@@ -149,6 +155,7 @@ EOF
         fi
         # Re-sign with the SAME key and subject so existing certificates and
         # their CSRs/signatures stay valid. Only the validity period changes.
+        PROMPT_LABEL="CA key"
         use_key req -x509 -new -key "$PKI/ca.key" -out "$PKI/ca.crt" \
             -days "$CA_DAYS" -sha256 -subj '/CN=Easy-RSA CA' \
             -addext 'basicConstraints=critical,CA:TRUE' \
@@ -169,6 +176,7 @@ EOF
             exit 1
         fi
         shift
+        PROMPT_LABEL="new $cn key"
         if [ "${1:-}" = nopass ]; then
             gen_key "$PKI/private/$cn.key" 0
         else
@@ -188,6 +196,7 @@ EOF
         else
             ku='keyUsage=critical,digitalSignature'
         fi
+        PROMPT_LABEL="$cn key"
         use_key req -new -key "$PKI/private/$cn.key" \
             -out "$PKI/reqs/$cn.req" -subj "/CN=$cn"
         {
@@ -196,6 +205,7 @@ EOF
             echo "extendedKeyUsage=$eku"
             [ "$cmd" = 'build-server-full' ] && echo "subjectAltName=DNS:$cn"
         } > "$PKI/$cn.ext"
+        PROMPT_LABEL="CA key to sign $cn"
         use_key ca -batch -config "$PKI/openssl.cnf" \
             -in "$PKI/reqs/$cn.req" -out "$PKI/issued/$cn.crt" \
             -days "$CERT_DAYS" -extfile "$PKI/$cn.ext" -notext
@@ -208,11 +218,13 @@ EOF
             usage
             exit 1
         fi
+        PROMPT_LABEL="CA key"
         use_key ca -config "$PKI/openssl.cnf" \
             -revoke "$PKI/issued/$cn.crt"
         ;;
 
     gen-crl)
+        PROMPT_LABEL="CA key"
         use_key ca -config "$PKI/openssl.cnf" \
             -gencrl -crldays "$CRL_DAYS" -out "$PKI/crl.pem"
         ;;
